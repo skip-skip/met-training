@@ -143,7 +143,7 @@ def train_all_models(train, val, test):
     predictions["Ridge"] = best_ridge.predict(X_test_s)
 
     # ── XGBoost ──────────────────────────────────────────────────────
-    best_xgb, best_rmse = None, np.inf
+    best_xgb, best_rmse_xgb = None, np.inf
     for depth in [3, 5, 7]:
         for lr in [0.02, 0.05, 0.1]:
             model = xgb.XGBRegressor(
@@ -154,13 +154,13 @@ def train_all_models(train, val, test):
             )
             model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
             rmse = float(np.sqrt(mean_squared_error(y_val, model.predict(X_val))))
-            if rmse < best_rmse:
-                best_rmse = rmse
+            if rmse < best_rmse_xgb:
+                best_rmse_xgb = rmse
                 best_xgb = deepcopy(model)
     predictions["XGBoost"] = best_xgb.predict(X_test)
 
     # ── LightGBM ─────────────────────────────────────────────────────
-    best_lgb, best_rmse = None, np.inf
+    best_lgb, best_rmse_lgb = None, np.inf
     for leaves in [15, 31, 63]:
         for lr in [0.02, 0.05, 0.1]:
             model = lgb.LGBMRegressor(
@@ -173,18 +173,169 @@ def train_all_models(train, val, test):
                       eval_metric="rmse",
                       callbacks=[lgb.early_stopping(50), lgb.log_evaluation(0)])
             rmse = float(np.sqrt(mean_squared_error(y_val, model.predict(X_val))))
-            if rmse < best_rmse:
-                best_rmse = rmse
+            if rmse < best_rmse_lgb:
+                best_rmse_lgb = rmse
                 best_lgb = deepcopy(model)
     predictions["LightGBM"] = best_lgb.predict(X_test)
 
-    return predictions, y_test_aligned, test_aligned
+    # Pick the better tree model for SHAP
+    test_rmse_xgb = float(np.sqrt(mean_squared_error(y_test, predictions["XGBoost"])))
+    test_rmse_lgb = float(np.sqrt(mean_squared_error(y_test, predictions["LightGBM"])))
+    if test_rmse_xgb < test_rmse_lgb:
+        best_model = best_xgb
+    else:
+        best_model = best_lgb
+
+    return predictions, y_test_aligned, test_aligned, best_model, X_test, features
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 3f.  SHAP transition plot
+# ═══════════════════════════════════════════════════════════════════════════
+def _find_windows(roll_delta, n_windows, window_hours, raw_preds, mode="max"):
+    """Find top `n_windows` non-overlapping windows maximizing or minimizing total delta.
+    
+    Windows with any NaN in raw_preds are excluded from consideration.
+    """
+    n_test = len(roll_delta)
+    scored = np.zeros(n_test)
+    for i in range(n_test - window_hours):
+        window_raw = raw_preds[i:i + window_hours]
+        if np.any(pd.isna(window_raw)):
+            scored[i] = -np.inf if mode == "max" else np.inf
+        else:
+            scored[i] = roll_delta.iloc[i:i + window_hours].sum()
+
+    starts = []
+    for _ in range(n_windows):
+        idx = int(np.argmax(scored) if mode == "max" else np.argmin(scored))
+        starts.append(idx)
+        scored[max(0, idx - window_hours):idx + window_hours] = 0
+    return starts
+
+
+def _plot_shap_window(ax1, ax2, dates_slice, obs_slice, raw_slice, pred_slice,
+                      shap_slice, base_value, global_top, other_cols, title):
+    """Draw the SHAP decomposition for a single window on provided axes."""
+    # ── Upper panel: time series ─────────────────────────────────────
+    ax1.plot(dates_slice, obs_slice, color="#1a1a1a", lw=2.0, label="Observed")
+    ax1.plot(dates_slice, raw_slice, color="#E74C3C", lw=1.2, alpha=0.6, label="Raw HRRR")
+    ax1.plot(dates_slice, pred_slice, color="#2ECC71", lw=1.5, label="Best model")
+    ax1.set_ylabel("Wind speed (m/s)")
+    ax1.legend(loc="upper right", ncol=3)
+    ax1.set_title(title)
+    ax1.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d\n%H:%M"))
+    ax1.xaxis.set_major_locator(mdates.HourLocator(interval=12))
+
+    # ── Lower panel: stacked SHAP contributions ──────────────────────
+    contribs = shap_slice[global_top].values
+    other_sum = (shap_slice[other_cols].sum(axis=1).values
+                 if other_cols else np.zeros(contribs.shape[0]))
+
+    n_hours = len(shap_slice)
+    x_pos = np.arange(n_hours)
+    total_dev = contribs.sum(axis=1) + other_sum
+    y_max = max(abs(total_dev.max()), abs(total_dev.min())) * 1.15
+
+    bottom = np.zeros(n_hours)
+    colors = plt.cm.Set2(np.linspace(0, 1, len(global_top) + 1))
+
+    for i, feat in enumerate(global_top):
+        vals = contribs[:, i]
+        ax2.bar(x_pos, vals, bottom=bottom, width=0.8,
+                color=colors[i], edgecolor="white", lw=0.3, label=feat)
+        bottom += vals
+
+    if other_cols:
+        ax2.bar(x_pos, other_sum, bottom=bottom, width=0.8,
+                color=colors[-1], edgecolor="white", lw=0.3,
+                label=f"Other ({len(other_cols)})")
+
+    ax2.plot(x_pos, pred_slice - base_value, color="#1a1a1a", lw=1.5,
+             marker=".", markersize=4, label="Pred dev from base")
+    ax2.axhline(0, color="gray", lw=0.5)
+    ax2.set_ylabel("SHAP contribution (m/s)")
+    ax2.set_xlabel("Hour in window")
+    ax2.set_ylim(-y_max, y_max)
+    ax2.legend(loc="lower right", ncol=3, fontsize=7)
+    ax2.set_xticks(x_pos)
+    ax2.set_xticklabels(range(n_hours), fontsize=7)
+
+
+def shap_transition_plot(model, X_test, features, test, y_test, predictions, top_k=5):
+    """
+    Find the two most rapid and two most stable 72-hour windows in the
+    test set and plot a SHAP decomposition for each.
+    """
+    try:
+        import shap
+    except ImportError:
+        print("\n  SHAP not installed — skipping transition plot")
+        return
+
+    # Rolling 3-hour absolute change in observed wind
+    y_obs = y_test.copy()
+    roll_delta = pd.Series(y_obs).diff().abs().rolling(3).sum()
+    roll_delta = roll_delta.fillna(0)
+
+    window_hours = 72
+
+    raw_preds = predictions["Raw HRRR"]
+
+    # Find transition (high change) and stable (low change) windows
+    trans_starts = _find_windows(roll_delta, 2, window_hours, raw_preds, mode="max")
+    stable_starts = _find_windows(roll_delta, 2, window_hours, raw_preds, mode="min")
+
+    print(f"\n  Computing SHAP for transition/stable plots ...")
+    explainer = shap.TreeExplainer(model)
+    shap_values = explainer.shap_values(X_test)
+
+    base_value = explainer.expected_value
+    shap_df = pd.DataFrame(shap_values, columns=features, index=X_test.index)
+
+    # Global top features by mean |SHAP|
+    global_top = shap_df.abs().mean().sort_values(ascending=False).head(top_k).index.tolist()
+    other_cols = [c for c in features if c not in global_top]
+
+    test_dates = test["hour_bucket"].values
+
+    for series_label, starts in [("transition", trans_starts), ("stable", stable_starts)]:
+        for win_idx, start in enumerate(starts):
+            end = start + window_hours
+            sl = slice(start, end)
+
+            dates_slice = test_dates[sl]
+            obs_slice = y_obs[sl]
+            pred_slice = model.predict(X_test.iloc[sl])
+            raw_slice = raw_preds[sl]
+            shap_slice = shap_df.iloc[sl]
+
+            fig, (ax1, ax2) = plt.subplots(
+                2, 1, figsize=(16, 7),
+                gridspec_kw={"height_ratios": [1, 1.2]},
+            )
+
+            title = (
+                f"SHAP — {series_label.title()} Window {win_idx + 1} "
+                f"({pd.Timestamp(dates_slice[0]):%m/%d %H:%M} – "
+                f"{pd.Timestamp(dates_slice[-1]):%m/%d %H:%M})"
+            )
+            _plot_shap_window(ax1, ax2, dates_slice, obs_slice, raw_slice,
+                              pred_slice, shap_slice, base_value,
+                              global_top, other_cols, title)
+
+            plt.tight_layout()
+            save_figure(fig, f"shap_{series_label}_window_{win_idx + 1}.png",
+                        category="model_interpretation")
+            plt.close(fig)
+
+    print(f"  Saved SHAP transition & stable plots")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 3.  Evaluation dashboard
 # ═══════════════════════════════════════════════════════════════════════════
-def build_dashboard(predictions, y_test, test):
+def build_dashboard(predictions, y_test, test, best_model=None, X_test=None, features=None):
     """
     Produces figures and a final metrics table saved as CSV + JSON.
     """
@@ -214,7 +365,7 @@ def build_dashboard(predictions, y_test, test):
 
     summary.to_csv(FIGURES_DIR / "model_comparison.csv", index=False)
     summary.to_json(FIGURES_DIR / "model_comparison.json", orient="records")
-    print(f"\nSaved comparison → {FIGURES_DIR / 'model_comparison.csv'}")
+    print(f"\nSaved comparison -> {FIGURES_DIR / 'model_comparison.csv'}")
 
     best_model_name = summary.iloc[0]["model"]
     best_preds = predictions[best_model_name]
@@ -253,13 +404,15 @@ def build_dashboard(predictions, y_test, test):
     y_test_vals = y_test[:14 * 24]
 
     fig, ax = plt.subplots(figsize=(14, 5))
-    ax.plot(test_dates, y_test_vals, "k-", lw=1.5, label="Observed", alpha=0.8)
+    ax.plot(test_dates, y_test_vals, color="#1a1a1a", lw=2.0, label="Observed")
     ax.plot(test_dates, predictions["Raw HRRR"][:14 * 24],
-            "orange", lw=1, alpha=0.7, label="Raw HRRR")
+            color="#3554F3", lw=1.2, alpha=0.6, label="Raw HRRR")
+    ax.plot(test_dates, predictions["Linear Regression"][:14 * 24],
+            color="#E67E22", lw=1.2, alpha=0.7, label="Linear Regression")
     ax.plot(test_dates, predictions[best_model_name][:14 * 24],
-            "C0", lw=1, label=best_model_name)
+            color="#2ECC71", lw=1.5, label=best_model_name)
     ax.set_ylabel("Wind speed (m/s)")
-    ax.set_title(f"Time Series — {best_model_name} vs Raw HRRR vs Observed")
+    ax.set_title(f"Time Series — Observed vs Models (first 2 weeks of test)")
     ax.legend(loc="upper right")
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d"))
     ax.xaxis.set_major_locator(mdates.DayLocator())
@@ -270,7 +423,7 @@ def build_dashboard(predictions, y_test, test):
     plt.close(fig)
 
     # ── 3d. Residuals by wind speed bin ──────────────────────────────
-    fig, axes = plt.subplots(1, 2, figsize=(14, 4))
+    fig, axes = plt.subplots(1, 2, figsize=(14, 4), sharey=True)
 
     for ax, (name, preds) in zip(axes, [
         ("Raw HRRR", predictions["Raw HRRR"]),
@@ -314,6 +467,10 @@ def build_dashboard(predictions, y_test, test):
     
     plt.close(fig)
 
+    # ── 3f. SHAP transition plot (rapid change windows) ──────────────
+    if best_model is not None and X_test is not None and features is not None:
+        shap_transition_plot(best_model, X_test, features, test, y_test, predictions)
+
     return summary
 
 
@@ -333,8 +490,8 @@ def run_phase5(df: pd.DataFrame | None = None):
 
     train, val, test = tz_split(df)
 
-    predictions, y_test, test = train_all_models(train, val, test)
-    summary = build_dashboard(predictions, y_test, test)
+    predictions, y_test, test, best_model, X_test, features = train_all_models(train, val, test)
+    summary = build_dashboard(predictions, y_test, test, best_model, X_test, features)
 
     print("\nPhase 5 complete. ✓")
     return summary

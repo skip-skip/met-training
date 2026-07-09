@@ -31,11 +31,12 @@ FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 # Figure categories — each becomes a subdirectory under FIGURES_DIR
 # ---------------------------------------------------------------------------
 FIG_CATEGORIES = {
-    "eda":               FIGURES_DIR / "eda",
-    "baseline":          FIGURES_DIR / "baseline",
-    "error_analysis":    FIGURES_DIR / "error_analysis",
+    "eda":                FIGURES_DIR / "eda",
+    "baseline":           FIGURES_DIR / "baseline",
+    "error_analysis":     FIGURES_DIR / "error_analysis",
     "feature_importance": FIGURES_DIR / "feature_importance",
-    "model_comparison":  FIGURES_DIR / "model_comparison",
+    "model_comparison":   FIGURES_DIR / "model_comparison",
+    "model_interpretation": FIGURES_DIR / "model_interpretation",
 }
 
 for d in FIG_CATEGORIES.values():
