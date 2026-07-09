@@ -32,7 +32,7 @@ The validation set tunes hyperparameters; the test set is scored exactly once.
 
 ### HRRR forecast selection
 
-Each hour bucket has multiple HRRR rows (different model runs, different lead times). Picking one per hour is a design choice: **shortest lead time wins** (break ties by newest model run). This mimics operational use — take the latest forecast available. The tradeoff: 99.8% of selected rows have `forecast_hour=0`, so lead time is near-constant and can't be studied as a feature.
+Each hour bucket has multiple HRRR rows (different model runs, different lead times). Picking one per hour is a design choice: **shortest lead time wins** (break ties by newest model run). This mimics operational use — take the latest forecast available. The tradeoff: ~99% of selected rows have `forecast_hour=0`, so lead time is near-constant and can't be studied as a feature.
 
 ### Missing HRRR data
 
@@ -80,7 +80,7 @@ Six models, scored on the held-out test set:
 | Raw HRRR | 1.389 | 1.089 | −0.126 | baseline |
 | Log-Law | 1.737 | 1.397 | −0.882 | −25.1% |
 
-All tree-based models outperform the raw forecast by >30%. Even a linear regression (trained without lag features) achieves 28.9% improvement — most of the gain comes from learning a site-specific bias correction. The tree models' remaining edge comes from non-linear interactions: e.g., weighting `obs_lag` less during frontal passages (high `gust_factor` × high `shear_ratio`).
+All tree-based models outperform the raw forecast by >30%. Even a linear regression with lag features achieves 28.9% improvement — most of the gain comes from learning a site-specific bias correction. The tree models' remaining ~2% edge suggests non-linear interactions matter, though which specific interactions drive it remains undiagnosed.
 
 ### Visual evidence
 
@@ -98,10 +98,10 @@ Below are key figures from `output/figures/<category>/`. Full set (19 figures) a
 **Residuals by wind speed bin** — LightGBM nearly eliminates the low-end overprediction (left panel):
 ![Residuals by bin](output/figures/error_analysis/residuals_by_ws_bin.png)
 
-**Feature importance** — `obs_lag_1h` dominates, followed by HRRR wind and stability proxies:
+**Feature importance** — `obs_lag_1h` dominates, followed by HRRR wind speed and wind direction:
 ![SHAP importance](output/figures/feature_importance/shap_summary_lightgbm_—_test.png)
 
-**SHAP decomposition during a rapid transition** — gust factor and shear drive the correction:
+**SHAP decomposition during a rapid transition** — lagged observations and HRRR wind speed dominate the correction:
 ![SHAP transition](output/figures/model_interpretation/shap_transition_window_1.png)
 
 **SHAP during stable conditions** — obs_lag dominates; other features nearly flat:

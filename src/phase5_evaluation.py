@@ -198,19 +198,20 @@ def _find_windows(roll_delta, n_windows, window_hours, raw_preds, mode="max"):
     Windows with any NaN in raw_preds are excluded from consideration.
     """
     n_test = len(roll_delta)
-    scored = np.zeros(n_test)
-    for i in range(n_test - window_hours):
+    invalid = -np.inf if mode == "max" else np.inf
+    scored = np.full(n_test, invalid)
+    for i in range(n_test - window_hours + 1):
         window_raw = raw_preds[i:i + window_hours]
-        if np.any(pd.isna(window_raw)):
-            scored[i] = -np.inf if mode == "max" else np.inf
-        else:
+        if not np.any(pd.isna(window_raw)):
             scored[i] = roll_delta.iloc[i:i + window_hours].sum()
 
     starts = []
     for _ in range(n_windows):
         idx = int(np.argmax(scored) if mode == "max" else np.argmin(scored))
+        if np.isinf(scored[idx]):
+            break
         starts.append(idx)
-        scored[max(0, idx - window_hours):idx + window_hours] = 0
+        scored[max(0, idx - window_hours):idx + window_hours] = invalid
     return starts
 
 
@@ -493,7 +494,7 @@ def run_phase5(df: pd.DataFrame | None = None):
     predictions, y_test, test, best_model, X_test, features = train_all_models(train, val, test)
     summary = build_dashboard(predictions, y_test, test, best_model, X_test, features)
 
-    print("\nPhase 5 complete. ✓")
+    print("\nPhase 5 complete.")
     return summary
 
 
