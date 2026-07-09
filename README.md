@@ -101,7 +101,7 @@ Below are key figures from `output/figures/<category>/`. Full set (19 figures) a
 **Feature importance** — `obs_lag_1h` dominates, followed by HRRR wind speed and wind direction:
 ![SHAP importance](output/figures/feature_importance/shap_summary_lightgbm_—_test.png)
 
-**SHAP decomposition during a rapid transition** — lagged observations and HRRR wind speed dominate the correction:
+**SHAP decomposition during a rapid transition** — obs_lag dominates with HRRR wind speed as a secondary control for the correction:
 ![SHAP transition](output/figures/model_interpretation/shap_transition_window_1.png)
 
 **SHAP during stable conditions** — obs_lag dominates; other features nearly flat:
