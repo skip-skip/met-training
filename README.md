@@ -113,6 +113,8 @@ Below are key figures from `output/figures/<category>/`. Full set (19 figures) a
 
 With weeks instead of hours, these are the priorities:
 
+0. **What are the long-term prediction goals?** — HRRR modeled adjustments FAIL if we dont have sensor data (obs_lag_1h is performing the heavy lifting). If the goal is to eventaully remove the wire sensor and exclusively use HRRR plus correction modeling, we need a new strategy.
+
 1. **All forecast lead times** — Expand to a multi-lead dataset (fh=0 through fh=48 per hour). A single model that corrects any lead time is more operationally useful than one that only corrects fh=0. Lead time becomes a feature, and the model learns forecast decay directly.
 
 2. **Ablation: linear regression with lags** — The linear model was deliberately trained without lag features to avoid leakage complexity. An LR *with* lags would isolate how much of the tree-vs-LR gap is due to non-linear interactions vs. simply having access to `obs_lag_1h`. If the gap closes, the tree complexity isn't buying much; if it persists, the interactions are real.
